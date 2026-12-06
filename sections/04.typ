@@ -4,19 +4,68 @@
 
 === Библиотека Lucene
 
-*Apache Lucene* — библиотека полнотекстового поиска на Java, лежащая в основе Solr и Elasticsearch. Она предоставляет компоненты индексирования и поиска, а не готовое приложение. Поддерживает поиск по полям, разные типы запросов, ранжирование, сортировку и инкрементальное пополнение индекса. Общая цепочка: *документ → поля → анализ текста → индекс → запрос → найденные документы*.
+/ Apache Lucene: --- библиотека полнотекстового поиска на Java, лежащая в основе Solr и Elasticsearch. Она предоставляет компоненты индексирования и поиска. Поддерживает поиск по полям, разные типы запросов, ранжирование, сортировку и инкрементальное пополнение индекса.
 
 === Lucene основные концепции
 
-*Document* — набор полей (*Field*); имена могут повторяться. *Term* — обработанный токен вместе с именем поля: `body:car` и `title:car` — разные условия поиска. Каждому документу при индексировании назначается внутренний числовой `docId`; он может измениться, поэтому постоянный прикладной ID хранят отдельным полем.
+/ Document: --- набор полей (*Field*); имена полей неуникальны, это позволяет хранить множество значений. *Term* --- обработанный токен вместе с именем поля: `body:car`, `title:car`. Каждому документу при индексировании назначается внутренний числовой `docId`, он может измениться, поэтому, если нужен постоянный прикладной идентификатор, его хранят отдельным полем.
 
-*Directory* задаёт размещение индекса: например, `FSDirectory.open(path)`; лекция также называет `SimpleFSDirectory`, `NIOFSDirectory`, `MMapDirectory`, `RAMDirectory` (в памяти, не для большого индекса). Упрощённо индекс включает *обратный индекс* «терм → документы» и хранилище сохранённых полей; для сортировки и фасетов есть отдельные значения «`docId → value`».
+/ Directory: задаёт размещение индекса: например, `FSDirectory`, `SimpleFSDirectory`, `NIOFSDirectory`, `MMapDirectory`, `RAMDirectory`. Упрощённо индекс включает обратный индекс и хранилище сохранённых полей, также есть отдельный набор значений полей для сортировки и фасетов.
+
+```java
+try (Directory directory = new ByteBuffersDirectory();
+     var analyzer = new StandardAnalyzer()) {
+
+    var doc = new Document();
+    doc.add(new StringField("tag", "java", Field.Store.NO));
+    doc.add(new StringField("tag", "lucene", Field.Store.NO));
+
+    try (var writer = new IndexWriter(directory, new IndexWriterConfig(analyzer))) {
+        writer.addDocument(doc);
+    }
+
+    try (var reader = DirectoryReader.open(directory)) {
+        var searcher = new IndexSearcher(reader);
+        var query = new TermQuery(new Term("tag", "lucene"));
+        System.out.println(searcher.count(query)); // 1
+    }
+}
+```
 
 === Типы полей
 
 У поля различаются независимые свойства: *Indexed* — по нему строится индекс и можно искать; *Stored* — исходное значение извлекается для показа; *Tokenized* — значение разбивается и обрабатывается анализатором. Поэтому сохранённый заголовок не обязательно доступен для поиска, а индексируемое несохранённое поле не обязательно можно показать. `IndexOptions` уточняет состав обратного индекса: `NONE`, `DOCS`, затем `DOCS_AND_FREQS`, `DOCS_AND_FREQS_AND_POSITIONS`, `DOCS_AND_FREQS_AND_POSITIONS_AND_OFFSETS` — документы, частоты, позиции и смещения соответственно. Позиции важны, в частности, для поиска фраз.
 
 *DocValues* — отдельное прямое представление `docId → value` для сортировки/фасетов, не замена *Stored* или *Indexed*. В лекции приведены `NUMERIC`, `BINARY`, `SORTED`. Одно логическое значение можно добавить в нескольких представлениях: `SortedDocValuesField("title", BytesRef(title))` для сортировки и `StoredField("title", title)` для вывода; ни одно из них в показанном примере не делает заголовок полнотекстовым полем.
+
+```java
+try (var directory = new ByteBuffersDirectory();
+     var analyzer = new StandardAnalyzer()) {
+
+    String title = "Car Maintenance";
+    var doc = new Document();
+
+    // Токены и их позиции для поиска фраз (DOCS_AND_FREQS_AND_POSITIONS).
+    doc.add(new TextField("title", title, Field.Store.NO));
+    doc.add(new StoredField("title", title));                           // вывод
+    doc.add(new SortedDocValuesField("title", new BytesRef(title)));    // сортировка
+
+    try (var writer = new IndexWriter(directory, new IndexWriterConfig(analyzer))) {
+        writer.addDocument(doc);
+    }
+
+    try (var reader = DirectoryReader.open(directory)) {
+        var searcher = new IndexSearcher(reader);
+        var query = new PhraseQuery("title", "car", "maintenance");
+        var sort = new Sort(new SortField("title", SortField.Type.STRING));
+
+        for (var hit : searcher.search(query, 10, sort).scoreDocs) {
+            System.out.println(reader.storedFields().document(hit.doc).get("title"));
+            // Car Maintenance
+        }
+    }
+}
+```
 
 === Создание индекса
 
